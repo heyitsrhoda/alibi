@@ -4,23 +4,19 @@ import { use, useEffect, useState } from "react";
 import { IncidentBadge } from "@/components/IncidentBadge";
 import { Wordmark } from "@/components/Wordmark";
 import { getSupabase, type Game } from "@/lib/supabase";
+import { PlayerView } from "./PlayerView";
 
 const storageKey = (gameId: string) => `alibi:player:${gameId}`;
+const tokenKey = (gameId: string) => `alibi:token:${gameId}`;
 
 type Form = { name: string; fun_fact: string; what_i_do: string; linkedin_url: string; email: string };
 const empty: Form = { name: "", fun_fact: "", what_i_do: "", linkedin_url: "", email: "" };
-
-function normalizeLinkedIn(v: string) {
-  const s = v.trim();
-  if (!s) return null;
-  return /^https?:\/\//i.test(s) ? s : `https://${s}`;
-}
 
 export function JoinClient({ params }: { params: Promise<{ gameId: string }> }) {
   const { gameId } = use(params);
   const [game, setGame] = useState<Game | null>(null);
   const [state, setState] = useState<"loading" | "missing" | "form" | "joined">("loading");
-  const [joinedName, setJoinedName] = useState("");
+  const [me, setMe] = useState<{ id: string; token: string | null } | null>(null);
   const [form, setForm] = useState<Form>(empty);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -39,10 +35,11 @@ export function JoinClient({ params }: { params: Promise<{ gameId: string }> }) 
         const { data: p } = await supabase.from("players").select("id,name").eq("id", savedId).maybeSingle();
         if (cancelled) return;
         if (p) {
-          setJoinedName(p.name);
+          setMe({ id: p.id, token: localStorage.getItem(tokenKey(gameId)) });
           return setState("joined");
         }
         localStorage.removeItem(storageKey(gameId));
+        localStorage.removeItem(tokenKey(gameId));
       }
       setState("form");
     })();
@@ -59,23 +56,23 @@ export function JoinClient({ params }: { params: Promise<{ gameId: string }> }) 
     if (!form.name.trim()) return setError("We need a name for the record.");
     setSubmitting(true);
     setError(null);
-    const { data, error: err } = await getSupabase()
-      .from("players")
-      .insert({
-        game_id: gameId,
-        name: form.name.trim().slice(0, 40),
-        fun_fact: form.fun_fact.trim() || null,
-        what_i_do: form.what_i_do.trim() || null,
-        linkedin_url: normalizeLinkedIn(form.linkedin_url),
-        email: form.email.trim() || null,
-      })
-      .select("id,name")
-      .single();
-    setSubmitting(false);
-    if (err || !data) return setError("The statement didn't go through. Try again.");
-    localStorage.setItem(storageKey(gameId), data.id);
-    setJoinedName(data.name);
-    setState("joined");
+    try {
+      const res = await fetch(`/api/games/${gameId}/join`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.id) throw new Error(data.error);
+      localStorage.setItem(storageKey(gameId), data.id);
+      localStorage.setItem(tokenKey(gameId), data.token);
+      setMe({ id: data.id, token: data.token });
+      setState("joined");
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : "The statement didn't go through. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const field =
@@ -98,15 +95,7 @@ export function JoinClient({ params }: { params: Promise<{ gameId: string }> }) 
           </p>
         )}
 
-        {state === "joined" && (
-          <div className="pop-in mt-16 rounded-lg border border-blood/50 bg-blood-dark/20 p-8 text-center">
-            <p className="font-type text-sm uppercase tracking-[0.2em] text-blood">Statement on file</p>
-            <h1 className="mt-4 font-type text-3xl text-paper">You&apos;re in the building, {joinedName}.</h1>
-            <p className="mt-4 text-muted">
-              Look up at the screen. Your role is coming. Keep this page open, and trust no one.
-            </p>
-          </div>
-        )}
+        {state === "joined" && me && <PlayerView gameId={gameId} playerId={me.id} token={me.token} />}
 
         {state === "form" && (
           <form onSubmit={submit} className="mt-8 space-y-5">
