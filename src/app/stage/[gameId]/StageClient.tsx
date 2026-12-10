@@ -10,7 +10,7 @@ import { fetchResults, type Results } from "@/lib/results";
 import { getSiteUrl } from "@/lib/site-url";
 import { getSupabase, type Game, type Player } from "@/lib/supabase";
 
-type StagePlayer = Pick<Player, "id" | "name" | "role" | "character">;
+type StagePlayer = Pick<Player, "id" | "name" | "role" | "character" | "is_demo" | "code">;
 
 function streetAddress(location: string) {
   // "135 Madison Avenue, 8th Floor, New York" -> "135 Madison Avenue, 8th floor"
@@ -63,7 +63,7 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
     const supabase = getSupabase();
     const [{ data: g }, { data: ps }, { data: is }, { data: vs }] = await Promise.all([
       supabase.from("games").select("*").eq("id", gameId).maybeSingle(),
-      supabase.from("players").select("id,name,role,character").eq("game_id", gameId).order("created_at"),
+      supabase.from("players").select("id,name,role,character,is_demo,code").eq("game_id", gameId).order("created_at"),
       supabase.from("interrogations").select("id,detective_id,suspect_id").eq("game_id", gameId),
       supabase.from("votes").select("voter_id,suspect_id").eq("game_id", gameId),
     ]);
@@ -271,6 +271,7 @@ function Lobby({
                 className="pop-in rounded-full border border-blood/60 bg-blood-dark/40 px-5 py-2 text-xl text-paper xl:text-2xl"
               >
                 {p.name}
+                {p.is_demo && <span className="ml-2 align-middle text-xs uppercase tracking-wider text-muted">demo</span>}
               </li>
             ))}
             {count === 0 && <li className="text-xl text-muted">Waiting for the first suspect…</li>}
@@ -291,7 +292,40 @@ function Lobby({
           {error && <p className="text-sm text-blood">{error}</p>}
         </div>
       </section>
+
+      {!players.some((p) => p.is_demo) && !starting && <DemoButton gameId={gameId} />}
     </>
+  );
+}
+
+/** Host-only helper, tucked in the corner: fills the room with 8 demo players. */
+function DemoButton({ gameId }: { gameId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function add() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/games/${gameId}/demo`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error);
+      // Names arrive through Realtime; this button hides once they do.
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : "Couldn't add demo players.");
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="mt-6 flex items-center gap-3 text-xs">
+      <button
+        onClick={add}
+        disabled={busy}
+        className="rounded border border-paper/10 px-2.5 py-1 text-muted/60 transition hover:border-paper/30 hover:text-muted disabled:opacity-50"
+      >
+        {busy ? "Adding…" : "+ Add demo players"}
+      </button>
+      {error && <span className="text-blood/80">{error}</span>}
+    </div>
   );
 }
 
@@ -358,6 +392,8 @@ function ActiveBoard({
   for (const s of Object.values(votes)) voteCounts[s] = (voteCounts[s] ?? 0) + 1;
 
   const names = new Map(players.map((p) => [p.id, p.name]));
+  const hasDemoDetectives = players.some((p) => p.is_demo && p.role === "detective");
+  useDemoSimulation(gameId, hasDemoDetectives);
   const leaders = Object.entries(byDetective)
     .map(([id, n]) => ({ id, name: names.get(id) ?? "Detective", n }))
     .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
@@ -383,6 +419,11 @@ function ActiveBoard({
               >
                 <p className="font-type text-xs uppercase tracking-[0.3em] text-blood">Suspect</p>
                 <p className="mt-2 font-type text-4xl text-paper">{s.name}</p>
+                {s.is_demo && s.code && (
+                  <p className="mt-1 text-base text-muted">
+                    Demo suspect · code <span className="font-type tracking-[0.2em] text-paper">{s.code}</span>
+                  </p>
+                )}
                 {s.character && <p className="mt-3 line-clamp-2 text-lg text-muted">{s.character}</p>}
                 <p className="mt-auto pt-5 font-type text-2xl text-paper">
                   <span className="text-blood">{n}</span> {n === 1 ? "interrogation" : "interrogations"}
@@ -564,4 +605,24 @@ function Verdict({ results }: { results: Results | null }) {
       </p>
     </div>
   );
+}
+
+/** While the mystery runs, nudge demo detectives (no phones) to interrogate and vote. */
+function useDemoSimulation(gameId: string, enabled: boolean) {
+  useEffect(() => {
+    if (!enabled) return;
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/games/${gameId}/demo/tick`, { method: "POST" });
+        const data = await res.json();
+        if (data.done) stopped = true;
+      } catch {}
+    };
+    const id = setInterval(() => {
+      if (stopped) clearInterval(id);
+      else tick();
+    }, 8000);
+    return () => clearInterval(id);
+  }, [gameId, enabled]);
 }

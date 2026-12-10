@@ -38,5 +38,6 @@ export type Player = {
   line: string | null;
   task: string | null;
   code: string | null;
+  is_demo: boolean;
   created_at: string;
 };
