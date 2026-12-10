@@ -20,7 +20,8 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
   const { gameId } = use(params);
   const [game, setGame] = useState<Game | null>(null);
   const [players, setPlayers] = useState<StagePlayer[]>([]);
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [ints, setInts] = useState<{ detective_id: string; suspect_id: string }[]>([]);
+  const [votes, setVotes] = useState<Record<string, string>>({}); // voter_id -> suspect_id
   const [notFound, setNotFound] = useState(false);
   const [joinUrl, setJoinUrl] = useState("");
   // Play the reveal only if this screen saw the game go live (not on a reload mid-game).
@@ -44,18 +45,18 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
 
   const load = useCallback(async () => {
     const supabase = getSupabase();
-    const [{ data: g }, { data: ps }, { data: ints }] = await Promise.all([
+    const [{ data: g }, { data: ps }, { data: is }, { data: vs }] = await Promise.all([
       supabase.from("games").select("*").eq("id", gameId).maybeSingle(),
       supabase.from("players").select("id,name,role,character").eq("game_id", gameId).order("created_at"),
-      supabase.from("interrogations").select("suspect_id").eq("game_id", gameId),
+      supabase.from("interrogations").select("id,detective_id,suspect_id").eq("game_id", gameId),
+      supabase.from("votes").select("voter_id,suspect_id").eq("game_id", gameId),
     ]);
     if (!g) return setNotFound(true);
     if (g.status === "lobby" || g.status === "starting") sawLobby.current = true;
     setGame(g as Game);
     (ps ?? []).forEach((p) => upsertPlayer(p as StagePlayer));
-    const c: Record<string, number> = {};
-    (ints ?? []).forEach((i) => (c[i.suspect_id] = (c[i.suspect_id] ?? 0) + 1));
-    setCounts(c);
+    setInts(is ?? []);
+    setVotes(Object.fromEntries((vs ?? []).map((v) => [v.voter_id, v.suspect_id])));
   }, [gameId, upsertPlayer]);
 
   useEffect(() => {
@@ -88,15 +89,25 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
         "postgres_changes",
         { event: "INSERT", schema: "public", table: "interrogations", filter: `game_id=eq.${gameId}` },
         (payload) => {
-          const id = (payload.new as { suspect_id: string }).suspect_id;
-          setCounts((c) => ({ ...c, [id]: (c[id] ?? 0) + 1 }));
+          const row = payload.new as { id: string; detective_id: string; suspect_id: string };
+          setInts((prev) => (prev.some((i) => (i as { id?: string }).id === row.id) ? prev : [...prev, row]));
+        },
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "votes", filter: `game_id=eq.${gameId}` },
+        (payload) => {
+          const row = payload.new as { voter_id?: string; suspect_id?: string };
+          if (row?.voter_id && row.suspect_id) setVotes((v) => ({ ...v, [row.voter_id!]: row.suspect_id! }));
         },
       )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") load();
       });
+    const initial = setTimeout(load, 0); // don't wait for the socket to show data
 
     return () => {
+      clearTimeout(initial);
       supabase.removeChannel(channel);
     };
   }, [gameId, load, upsertPlayer]);
@@ -124,7 +135,7 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
       {!game ? null : active && revealing && suspects.length > 0 ? (
         <Reveal names={suspects.map((s) => s.name)} onDone={() => setRevealing(false)} />
       ) : active ? (
-        <SuspectGrid suspects={suspects} counts={counts} joinUrl={joinUrl} />
+        <ActiveBoard suspects={suspects} players={players} ints={ints} votes={votes} joinUrl={joinUrl} />
       ) : (
         <Lobby game={game} players={players} joinUrl={joinUrl} gameId={gameId} />
       )}
@@ -275,54 +286,141 @@ function Reveal({ names, onDone }: { names: string[]; onDone: () => void }) {
   );
 }
 
-// ------------------------------------------------------------------ suspect grid
+// ------------------------------------------------------------------ active board
 
-function SuspectGrid({
+function ActiveBoard({
   suspects,
-  counts,
+  players,
+  ints,
+  votes,
   joinUrl,
 }: {
   suspects: StagePlayer[];
-  counts: Record<string, number>;
+  players: StagePlayer[];
+  ints: { detective_id: string; suspect_id: string }[];
+  votes: Record<string, string>;
   joinUrl: string;
 }) {
-  return (
-    <section className="mt-10 flex flex-1 flex-col">
-      <h1 className="font-type text-4xl text-paper md:text-5xl xl:text-6xl">
-        The suspects <span className="text-blood">·</span>{" "}
-        <span className="text-muted">find them in the room</span>
-      </h1>
+  const counts: Record<string, number> = {};
+  const byDetective: Record<string, number> = {};
+  for (const i of ints) {
+    counts[i.suspect_id] = (counts[i.suspect_id] ?? 0) + 1;
+    byDetective[i.detective_id] = (byDetective[i.detective_id] ?? 0) + 1;
+  }
+  const voteCounts: Record<string, number> = {};
+  for (const s of Object.values(votes)) voteCounts[s] = (voteCounts[s] ?? 0) + 1;
 
-      <ul className="mt-10 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+  const names = new Map(players.map((p) => [p.id, p.name]));
+  const leaders = Object.entries(byDetective)
+    .map(([id, n]) => ({ id, name: names.get(id) ?? "Detective", n }))
+    .sort((a, b) => b.n - a.n || a.name.localeCompare(b.name))
+    .slice(0, 5);
+
+  return (
+    <section className="mt-8 grid flex-1 gap-10 xl:grid-cols-[1.7fr_1fr]">
+      <div className="flex flex-col">
+        <h1 className="font-type text-4xl text-paper md:text-5xl">
+          The suspects <span className="text-blood">·</span> <span className="text-muted">find them in the room</span>
+        </h1>
+
+        <ul className="mt-8 grid gap-5 sm:grid-cols-2">
+          {suspects.map((s) => {
+            const n = counts[s.id] ?? 0;
+            return (
+              <li
+                key={s.id}
+                className="pop-in flex flex-col rounded-xl border border-blood/50 bg-gradient-to-b from-blood-dark/40 to-black/40 p-6"
+              >
+                <p className="font-type text-xs uppercase tracking-[0.3em] text-blood">Suspect</p>
+                <p className="mt-2 font-type text-4xl text-paper">{s.name}</p>
+                {s.character && <p className="mt-3 line-clamp-2 text-lg text-muted">{s.character}</p>}
+                <p className="mt-auto pt-5 font-type text-2xl text-paper">
+                  <span className="text-blood">{n}</span> {n === 1 ? "interrogation" : "interrogations"}
+                </p>
+              </li>
+            );
+          })}
+        </ul>
+
+        {joinUrl && (
+          <div className="mt-auto flex items-center gap-4 pt-8">
+            <div className="rounded-md bg-paper p-2">
+              <QRCodeSVG value={joinUrl} size={88} bgColor="#F1EFE8" fgColor="#0B0B0B" />
+            </div>
+            <p className="text-muted">
+              Just arrived?
+              <br />
+              Scan to join as a detective
+            </p>
+          </div>
+        )}
+      </div>
+
+      <aside className="flex flex-col gap-8">
+        <VoteChart suspects={suspects} voteCounts={voteCounts} />
+        <Leaderboard leaders={leaders} />
+      </aside>
+    </section>
+  );
+}
+
+/** Single-series horizontal bars, fixed suspect order so bars don't jump around on the projector. */
+function VoteChart({ suspects, voteCounts }: { suspects: StagePlayer[]; voteCounts: Record<string, number> }) {
+  const total = Object.values(voteCounts).reduce((a, b) => a + b, 0);
+  const max = Math.max(1, ...Object.values(voteCounts));
+  return (
+    <section className="rounded-xl border border-paper/10 bg-paper/[0.03] p-6">
+      <div className="flex items-baseline justify-between">
+        <h2 className="font-type text-2xl text-paper">Votes per suspect</h2>
+        <p className="text-lg text-muted">
+          {total} {total === 1 ? "vote" : "votes"}
+        </p>
+      </div>
+      <ul className="mt-5 space-y-4" aria-label="Votes per suspect">
         {suspects.map((s) => {
-          const n = counts[s.id] ?? 0;
+          const n = voteCounts[s.id] ?? 0;
           return (
-            <li
-              key={s.id}
-              className="pop-in flex flex-col rounded-xl border border-blood/50 bg-gradient-to-b from-blood-dark/40 to-black/40 p-7"
-            >
-              <p className="font-type text-xs uppercase tracking-[0.3em] text-blood">Suspect</p>
-              <p className="mt-2 font-type text-4xl text-paper xl:text-5xl">{s.name}</p>
-              {s.character && <p className="mt-3 line-clamp-3 text-lg text-muted">{s.character}</p>}
-              <p className="mt-auto pt-6 font-type text-2xl text-paper">
-                <span className="text-blood">{n}</span> {n === 1 ? "interrogation" : "interrogations"}
-              </p>
+            <li key={s.id} title={`${s.name}: ${n} ${n === 1 ? "vote" : "votes"}`}>
+              <div className="flex items-baseline justify-between text-xl">
+                <span className="truncate text-paper">{s.name}</span>
+                <span className="font-type tabular-nums text-paper">{n}</span>
+              </div>
+              <div className="mt-1.5 h-4 w-full rounded-r bg-paper/[0.06]">
+                <div
+                  className="h-full rounded-r bg-blood transition-[width] duration-700 ease-out"
+                  style={{ width: `${(n / max) * 100}%` }}
+                />
+              </div>
             </li>
           );
         })}
       </ul>
+      {total === 0 && (
+        <p className="mt-4 text-sm text-muted">Detectives can vote after interrogating 2 suspects.</p>
+      )}
+    </section>
+  );
+}
 
-      {joinUrl && (
-        <div className="mt-auto flex items-center gap-4 self-end pt-10">
-          <p className="text-right text-muted">
-            Just arrived?
-            <br />
-            Scan to join as a detective
-          </p>
-          <div className="rounded-md bg-paper p-2">
-            <QRCodeSVG value={joinUrl} size={96} bgColor="#F1EFE8" fgColor="#0B0B0B" />
-          </div>
-        </div>
+function Leaderboard({ leaders }: { leaders: { id: string; name: string; n: number }[] }) {
+  return (
+    <section className="rounded-xl border border-paper/10 bg-paper/[0.03] p-6">
+      <h2 className="font-type text-2xl text-paper">Top detectives</h2>
+      <p className="text-sm text-muted">Most suspects interrogated</p>
+      {leaders.length === 0 ? (
+        <p className="mt-4 text-lg text-muted">No interrogations yet…</p>
+      ) : (
+        <ol className="mt-4 space-y-2">
+          {leaders.map((l, i) => (
+            <li key={l.id} className="pop-in flex items-center gap-4 text-xl">
+              <span className={`w-8 font-type ${i === 0 ? "text-blood" : "text-muted"}`}>
+                {i === 0 ? "🥇" : `${i + 1}.`}
+              </span>
+              <span className="flex-1 truncate text-paper">{l.name}</span>
+              <span className="font-type tabular-nums text-paper">{l.n}</span>
+            </li>
+          ))}
+        </ol>
       )}
     </section>
   );

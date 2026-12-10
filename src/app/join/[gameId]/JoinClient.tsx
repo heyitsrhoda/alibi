@@ -4,10 +4,8 @@ import { use, useEffect, useState } from "react";
 import { IncidentBadge } from "@/components/IncidentBadge";
 import { Wordmark } from "@/components/Wordmark";
 import { getSupabase, type Game } from "@/lib/supabase";
+import { playerKey as storageKey, tokenKey } from "@/lib/player-session";
 import { PlayerView } from "./PlayerView";
-
-const storageKey = (gameId: string) => `alibi:player:${gameId}`;
-const tokenKey = (gameId: string) => `alibi:token:${gameId}`;
 
 type Form = { name: string; fun_fact: string; what_i_do: string; linkedin_url: string; email: string };
 const empty: Form = { name: "", fun_fact: "", what_i_do: "", linkedin_url: "", email: "" };
