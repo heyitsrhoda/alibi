@@ -54,7 +54,7 @@ export function ScanClient({ params }: { params: Promise<{ gameId: string; suspe
           </p>
         ) : null}
 
-        {result && <InterrogationResult suspect={result.suspect} already={result.already} />}
+        {result && <InterrogationResult gameId={gameId} suspect={result.suspect} already={result.already} />}
 
         {(result || (error && error !== "nosession")) && (
           <Link

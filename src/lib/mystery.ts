@@ -218,7 +218,7 @@ export function fallbackMystery(suspects: SuspectInput[], killerId: string): Mys
     suspects: scripts,
     killer_player_id: killerId,
     killer_instruction: DODGES[Math.floor(Math.random() * DODGES.length)],
-    ending: `It was ${killer.name} all along. As ${killerPersona.title}, they crept into ${killerPersona.spot} while everyone was "on mute" and pulled the plug, all because the Wi-Fi kept buffering during their favorite part of the day. The clue was hiding in plain sight: the culprit ${factOf(killer).charAt(0).toLowerCase() + factOf(killer).slice(1)}. The router has since been rebooted and is expected to make a full recovery. ${killer.name}, please hand over your ethernet cable.`,
+    ending: `It was ${killer.name} all along. As ${killerPersona.title}, they slipped over to ${killerPersona.spot} while everyone was "on mute" and pulled the plug, all because the Wi-Fi kept buffering during their favorite part of the day. The clue was hiding in plain sight: the culprit ${factOf(killer).charAt(0).toLowerCase() + factOf(killer).slice(1)}. The router has since been rebooted and is expected to make a full recovery. ${killer.name}, please hand over your ethernet cable.`,
     source: "fallback",
   };
 }

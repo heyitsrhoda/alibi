@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { InterrogationResult } from "@/components/InterrogationResult";
+import { RevealSequence } from "@/components/RevealSequence";
 import { Scanner } from "@/components/Scanner";
 import { authHeaders, interrogate, type SuspectContact } from "@/lib/player-session";
+import { fetchResults, type Results } from "@/lib/results";
 import { MIN_INTERROGATIONS_TO_VOTE, parseScan } from "@/lib/rules";
 import { getSiteUrl } from "@/lib/site-url";
 import { getSupabase, type Game, type Player } from "@/lib/supabase";
@@ -19,6 +21,20 @@ export function PlayerView({ gameId, playerId, token }: Props) {
   const [interrogated, setInterrogated] = useState<Set<string>>(new Set());
   const [secret, setSecret] = useState<Secret | null>(null);
   const [myVote, setMyVote] = useState<string | null>(null);
+  // Killer reveal: animate only if this phone saw the game while it was active.
+  const sawActive = useRef(false);
+  const [animateKiller, setAnimateKiller] = useState(false);
+  const [results, setResults] = useState<Results | null>(null);
+  const resultsRequested = useRef(false);
+
+  const loadResults = useCallback(() => {
+    if (resultsRequested.current) return;
+    resultsRequested.current = true;
+    fetchResults(gameId).then((r) => {
+      if (r) setResults(r);
+      else resultsRequested.current = false;
+    });
+  }, [gameId]);
 
   const load = useCallback(async () => {
     const supabase = getSupabase();
@@ -28,11 +44,13 @@ export function PlayerView({ gameId, playerId, token }: Props) {
       supabase.from("interrogations").select("suspect_id").eq("detective_id", playerId),
       supabase.from("votes").select("suspect_id").eq("voter_id", playerId).maybeSingle(),
     ]);
+    if (g?.status === "active") sawActive.current = true;
+    if (g?.status === "revealed") loadResults();
     if (g) setGame(g as Game);
     setMyVote(vote?.suspect_id ?? null);
     setPlayers((ps ?? []) as Player[]);
     setInterrogated(new Set((ints ?? []).map((i) => i.suspect_id as string)));
-  }, [gameId, playerId]);
+  }, [gameId, playerId, loadResults]);
 
   useEffect(() => {
     const supabase = getSupabase();
@@ -43,6 +61,12 @@ export function PlayerView({ gameId, playerId, token }: Props) {
         { event: "UPDATE", schema: "public", table: "games", filter: `id=eq.${gameId}` },
         (payload) => {
           const next = payload.new as Game;
+          if (next.status === "active") sawActive.current = true;
+          if (next.status === "revealed") {
+            if (sawActive.current) setAnimateKiller(true);
+            sawActive.current = false;
+            loadResults();
+          }
           setGame(next);
           if (next.status === "active") load(); // pick up roles + scripts in one go
         },
@@ -82,7 +106,7 @@ export function PlayerView({ gameId, playerId, token }: Props) {
       clearTimeout(initial);
       supabase.removeChannel(channel);
     };
-  }, [gameId, playerId, load]);
+  }, [gameId, playerId, load, loadResults]);
 
   const me = players.find((p) => p.id === playerId);
   const active = game?.status === "active";
@@ -103,6 +127,21 @@ export function PlayerView({ gameId, playerId, token }: Props) {
 
   if (!game || !me) {
     return <p className="mt-16 text-center font-type text-muted">Pulling the case file…</p>;
+  }
+
+  if (game.status === "revealed") {
+    return (
+      <div className="mt-6">
+        <RevealSequence
+          killerName={results?.killer.name ?? null}
+          ending={game.ending ?? ""}
+          animate={animateKiller}
+          size="phone"
+        >
+          <PhoneVerdict gameId={gameId} me={me} myVote={myVote} players={players} results={results} />
+        </RevealSequence>
+      </div>
+    );
   }
 
   if (!active) {
@@ -312,7 +351,7 @@ function DetectiveView({
     return (
       <div className="mt-6 space-y-6">
         {back}
-        <InterrogationResult suspect={mode.suspect} already={mode.already} />
+        <InterrogationResult gameId={gameId} suspect={mode.suspect} already={mode.already} />
         <button
           onClick={() => go({ kind: "case" })}
           className="w-full rounded-md border border-paper/20 py-4 font-type uppercase tracking-[0.2em] text-paper"
@@ -495,6 +534,45 @@ function VoteView({
       >
         {busy ? "Filing…" : myVote ? (choice === myVote ? "Vote saved" : "Change my vote") : "Accuse"}
       </button>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ reveal (phone)
+
+function PhoneVerdict({
+  gameId,
+  me,
+  myVote,
+  players,
+  results,
+}: {
+  gameId: string;
+  me: Player;
+  myVote: string | null;
+  players: Player[];
+  results: Results | null;
+}) {
+  if (!results) return <p className="animate-pulse font-type text-muted">Tallying the votes…</p>;
+
+  const isKiller = results.killer.id === me.id;
+  const accused = players.find((p) => p.id === myVote);
+  let personal: string;
+  if (isKiller) personal = results.solved ? "Busted. The room caught you. 🔪" : "You got away with it. 😈";
+  else if (me.role === "suspect") personal = "You were innocent all along. Probably.";
+  else if (!myVote) personal = "You didn't vote this time. The killer thanks you.";
+  else if (myVote === results.killer.id) personal = "🎯 You guessed right, detective!";
+  else personal = `You accused ${accused?.name ?? "someone else"}. Wrong suspect!`;
+
+  return (
+    <div className="space-y-5 text-center">
+      <p className="rounded-lg border-2 border-blood bg-blood-dark/30 p-4 font-type text-xl text-paper">{personal}</p>
+      <p className="text-sm text-muted">
+        {results.solved ? "The room solved it" : "The killer got away"}
+        {results.detectives > 0 &&
+          ` · ${results.correct} of ${results.detectives} ${results.detectives === 1 ? "detective" : "detectives"} guessed right`}
+      </p>
+      <MetLink gameId={gameId} />
     </div>
   );
 }

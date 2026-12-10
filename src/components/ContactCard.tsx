@@ -1,6 +1,31 @@
+"use client";
+
+import { authHeaders, getSession } from "@/lib/player-session";
 import { safeLinkedIn } from "@/lib/rules";
 
-export function LinkedInButton({ url, compact = false }: { url: string | null | undefined; compact?: boolean }) {
+/** Counts the tap for the "LinkedIn connects" stat, without delaying the link. */
+function trackConnect(gameId: string, targetId: string) {
+  const session = getSession(gameId);
+  if (!session?.token) return;
+  fetch(`/api/games/${gameId}/connect`, {
+    method: "POST",
+    headers: authHeaders(session.playerId, session.token),
+    body: JSON.stringify({ target_id: targetId }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+export function LinkedInButton({
+  url,
+  gameId,
+  targetId,
+  compact = false,
+}: {
+  url: string | null | undefined;
+  gameId: string;
+  targetId: string;
+  compact?: boolean;
+}) {
   const href = safeLinkedIn(url);
   if (!href) return <span className="text-sm text-muted">No LinkedIn shared</span>;
   return (
@@ -8,6 +33,7 @@ export function LinkedInButton({ url, compact = false }: { url: string | null | 
       href={href}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={() => trackConnect(gameId, targetId)}
       className={`inline-flex items-center justify-center gap-2 rounded-md bg-[#0A66C2] font-semibold text-white transition hover:bg-[#004182] ${
         compact ? "px-4 py-2 text-sm" : "w-full px-5 py-3.5 text-base"
       }`}
@@ -21,11 +47,15 @@ export function LinkedInButton({ url, compact = false }: { url: string | null | 
 }
 
 export function ContactCard({
+  gameId,
+  id,
   name,
   what_i_do,
   fun_fact,
   linkedin_url,
 }: {
+  gameId: string;
+  id: string;
   name: string;
   what_i_do: string | null;
   fun_fact?: string | null;
@@ -42,7 +72,7 @@ export function ContactCard({
         </p>
       )}
       <div className="mt-4">
-        <LinkedInButton url={linkedin_url} />
+        <LinkedInButton url={linkedin_url} gameId={gameId} targetId={id} />
       </div>
     </section>
   );

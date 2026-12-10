@@ -133,7 +133,7 @@ export function MetClient({ params }: { params: Promise<{ gameId: string }> }) {
                   </p>
                   <p className="truncate text-sm text-muted">{p.what_i_do || "Keeps their job a mystery"}</p>
                 </div>
-                <LinkedInButton url={p.linkedin_url} compact />
+                <LinkedInButton url={p.linkedin_url} gameId={gameId} targetId={p.id} compact />
               </li>
             ))}
           </ul>

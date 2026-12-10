@@ -1,9 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-export function Typewriter({ text, speed = 38, className = "" }: { text: string; speed?: number; className?: string }) {
+export function Typewriter({
+  text,
+  speed = 38,
+  className = "",
+  onDone,
+}: {
+  text: string;
+  speed?: number;
+  className?: string;
+  onDone?: () => void;
+}) {
   const [count, setCount] = useState(0);
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
 
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -20,6 +34,9 @@ export function Typewriter({ text, speed = 38, className = "" }: { text: string;
   }, [text, speed]);
 
   const done = count >= text.length;
+  useEffect(() => {
+    if (done) onDoneRef.current?.();
+  }, [done]);
   return (
     <p className={className} aria-label={text}>
       <span aria-hidden className={done ? "" : "caret"}>

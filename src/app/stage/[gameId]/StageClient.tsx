@@ -3,8 +3,10 @@
 import { QRCodeSVG } from "qrcode.react";
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IncidentBadge } from "@/components/IncidentBadge";
+import { RevealSequence } from "@/components/RevealSequence";
 import { Typewriter } from "@/components/Typewriter";
 import { Wordmark } from "@/components/Wordmark";
+import { fetchResults, type Results } from "@/lib/results";
 import { getSiteUrl } from "@/lib/site-url";
 import { getSupabase, type Game, type Player } from "@/lib/supabase";
 
@@ -27,6 +29,20 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
   // Play the reveal only if this screen saw the game go live (not on a reload mid-game).
   const sawLobby = useRef(false);
   const [revealing, setRevealing] = useState(false);
+  // Same idea for the killer reveal: animate only if this screen saw the game while active.
+  const sawActive = useRef(false);
+  const [animateKiller, setAnimateKiller] = useState(false);
+  const [results, setResults] = useState<Results | null>(null);
+  const resultsRequested = useRef(false);
+
+  const loadResults = useCallback(() => {
+    if (resultsRequested.current) return;
+    resultsRequested.current = true;
+    fetchResults(gameId).then((r) => {
+      if (r) setResults(r);
+      else resultsRequested.current = false;
+    });
+  }, [gameId]);
 
   useEffect(() => {
     const t = setTimeout(() => setJoinUrl(`${getSiteUrl()}/join/${gameId}`), 0);
@@ -53,11 +69,13 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
     ]);
     if (!g) return setNotFound(true);
     if (g.status === "lobby" || g.status === "starting") sawLobby.current = true;
+    if (g.status === "active") sawActive.current = true;
+    if (g.status === "revealed") loadResults();
     setGame(g as Game);
     (ps ?? []).forEach((p) => upsertPlayer(p as StagePlayer));
     setInts(is ?? []);
     setVotes(Object.fromEntries((vs ?? []).map((v) => [v.voter_id, v.suspect_id])));
-  }, [gameId, upsertPlayer]);
+  }, [gameId, upsertPlayer, loadResults]);
 
   useEffect(() => {
     const supabase = getSupabase();
@@ -82,6 +100,12 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
             load();
           }
           if (next.status === "lobby") sawLobby.current = true;
+          if (next.status === "active") sawActive.current = true;
+          if (next.status === "revealed") {
+            if (sawActive.current) setAnimateKiller(true);
+            sawActive.current = false;
+            loadResults();
+          }
           setGame(next);
         },
       )
@@ -101,6 +125,11 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
           if (row?.voter_id && row.suspect_id) setVotes((v) => ({ ...v, [row.voter_id!]: row.suspect_id! }));
         },
       )
+      .on(
+        "postgres_changes",
+        { event: "INSERT", schema: "public", table: "connects", filter: `game_id=eq.${gameId}` },
+        () => setResults((r) => (r ? { ...r, connects: r.connects + 1 } : r)),
+      )
       .subscribe((status) => {
         if (status === "SUBSCRIBED") load();
       });
@@ -110,7 +139,7 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
       clearTimeout(initial);
       supabase.removeChannel(channel);
     };
-  }, [gameId, load, upsertPlayer]);
+  }, [gameId, load, upsertPlayer, loadResults]);
 
   if (notFound) {
     return (
@@ -132,10 +161,26 @@ export function StageClient({ params }: { params: Promise<{ gameId: string }> })
         </span>
       </header>
 
-      {!game ? null : active && revealing && suspects.length > 0 ? (
+      {!game ? null : game.status === "revealed" ? (
+        <RevealSequence
+          killerName={results?.killer.name ?? null}
+          ending={game.ending ?? ""}
+          animate={animateKiller}
+          size="stage"
+        >
+          <Verdict results={results} />
+        </RevealSequence>
+      ) : active && revealing && suspects.length > 0 ? (
         <Reveal names={suspects.map((s) => s.name)} onDone={() => setRevealing(false)} />
       ) : active ? (
-        <ActiveBoard suspects={suspects} players={players} ints={ints} votes={votes} joinUrl={joinUrl} />
+        <ActiveBoard
+          gameId={gameId}
+          suspects={suspects}
+          players={players}
+          ints={ints}
+          votes={votes}
+          joinUrl={joinUrl}
+        />
       ) : (
         <Lobby game={game} players={players} joinUrl={joinUrl} gameId={gameId} />
       )}
@@ -289,12 +334,14 @@ function Reveal({ names, onDone }: { names: string[]; onDone: () => void }) {
 // ------------------------------------------------------------------ active board
 
 function ActiveBoard({
+  gameId,
   suspects,
   players,
   ints,
   votes,
   joinUrl,
 }: {
+  gameId: string;
   suspects: StagePlayer[];
   players: StagePlayer[];
   ints: { detective_id: string; suspect_id: string }[];
@@ -319,9 +366,12 @@ function ActiveBoard({
   return (
     <section className="mt-8 grid flex-1 gap-10 xl:grid-cols-[1.7fr_1fr]">
       <div className="flex flex-col">
-        <h1 className="font-type text-4xl text-paper md:text-5xl">
-          The suspects <span className="text-blood">·</span> <span className="text-muted">find them in the room</span>
-        </h1>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <h1 className="font-type text-4xl text-paper md:text-5xl">
+            The suspects <span className="text-blood">·</span> <span className="text-muted">find them in the room</span>
+          </h1>
+          <RevealButton gameId={gameId} />
+        </div>
 
         <ul className="mt-8 grid gap-5 sm:grid-cols-2">
           {suspects.map((s) => {
@@ -423,5 +473,95 @@ function Leaderboard({ leaders }: { leaders: { id: string; name: string; n: numb
         </ol>
       )}
     </section>
+  );
+}
+
+// ------------------------------------------------------------------ reveal the killer
+
+function RevealButton({ gameId }: { gameId: string }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function reveal() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/games/${gameId}/reveal`, { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error);
+      // The screen switches when Realtime reports status = revealed.
+    } catch (e) {
+      setError(e instanceof Error && e.message ? e.message : "Couldn't reveal. Try again.");
+      setBusy(false);
+    }
+  }
+
+  if (!confirming) {
+    return (
+      <button
+        onClick={() => setConfirming(true)}
+        className="rounded-md border-2 border-blood bg-blood-dark/40 px-6 py-3 font-type text-xl uppercase tracking-[0.2em] text-paper transition hover:bg-blood"
+      >
+        🔪 Reveal the Killer
+      </button>
+    );
+  }
+  return (
+    <div className="flex flex-col items-end gap-2">
+      <p className="text-muted">Voting closes for everyone. Ready?</p>
+      <div className="flex gap-2">
+        <button
+          onClick={() => setConfirming(false)}
+          disabled={busy}
+          className="rounded-md border border-paper/20 px-5 py-3 font-type uppercase tracking-wider text-muted"
+        >
+          Not yet
+        </button>
+        <button
+          onClick={reveal}
+          disabled={busy}
+          className="rounded-md bg-blood px-6 py-3 font-type text-xl uppercase tracking-[0.2em] text-paper disabled:opacity-60"
+        >
+          {busy ? "Revealing…" : "Reveal now"}
+        </button>
+      </div>
+      {error && <p className="text-sm text-blood">{error}</p>}
+    </div>
+  );
+}
+
+function Verdict({ results }: { results: Results | null }) {
+  if (!results) return <p className="animate-pulse font-type text-2xl text-muted">Tallying the votes…</p>;
+  const stats = [
+    { label: "Conversations", value: results.interrogations },
+    { label: "LinkedIn connects", value: results.connects },
+    { label: "Players", value: results.players },
+  ];
+  return (
+    <div className="mx-auto max-w-5xl">
+      <p className={`font-type text-4xl md:text-5xl ${results.solved ? "text-paper" : "text-blood"}`}>
+        {results.solved ? "🕵️ The room solved it" : "The killer got away 😈"}
+      </p>
+      {results.detectives > 0 && (
+        <p className="mt-3 text-2xl text-muted">
+          {results.correct} of {results.detectives} {results.detectives === 1 ? "detective" : "detectives"} guessed
+          right
+        </p>
+      )}
+
+      <dl className="mt-10 grid grid-cols-3 gap-5">
+        {stats.map((s) => (
+          <div key={s.label} className="flex flex-col-reverse rounded-xl border border-paper/10 bg-paper/[0.04] px-6 py-7">
+            <dt className="mt-2 font-type text-sm uppercase tracking-[0.2em] text-muted">{s.label}</dt>
+            <dd className="font-type text-6xl tabular-nums text-paper xl:text-7xl">{s.value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <p className="mt-10 text-xl text-muted">
+        Check your phone for <span className="text-paper">People you met tonight</span> and connect before you leave.
+      </p>
+    </div>
   );
 }

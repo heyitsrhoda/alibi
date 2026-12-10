@@ -2,10 +2,12 @@ import { ContactCard } from "@/components/ContactCard";
 import type { SuspectContact } from "@/lib/player-session";
 
 export function InterrogationResult({
+  gameId,
   suspect,
   already,
   title = "Interrogation logged",
 }: {
+  gameId: string;
   suspect: SuspectContact;
   already?: boolean;
   title?: string;
@@ -28,6 +30,8 @@ export function InterrogationResult({
       </section>
 
       <ContactCard
+        gameId={gameId}
+        id={suspect.id}
         name={suspect.name}
         what_i_do={suspect.what_i_do}
         fun_fact={suspect.fun_fact}
