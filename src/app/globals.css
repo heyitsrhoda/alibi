@@ -1,26 +1,55 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-ink: #0b0b0b;
+  --color-blood: #e24b4a;
+  --color-blood-dark: #791f1f;
+  --color-paper: #f1efe8;
+  --color-muted: #888780;
+  --font-sans: var(--font-body);
+  --font-type: var(--font-typewriter);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html,
+body {
+  background: #0b0b0b;
+  color: #f1efe8;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-body), system-ui, sans-serif;
+}
+
+/* faint film grain + vignette for the noir feel */
+.noir-bg {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(121, 31, 31, 0.28), transparent 60%),
+    radial-gradient(ellipse at 50% 120%, rgba(0, 0, 0, 0.9), transparent 70%),
+    #0b0b0b;
+}
+
+.caret::after {
+  content: "▌";
+  margin-left: 2px;
+  color: #e24b4a;
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink {
+  50% { opacity: 0; }
+}
+
+@keyframes pulse-red {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(226, 75, 74, 0.55); }
+  50% { box-shadow: 0 0 0 10px rgba(226, 75, 74, 0); }
+}
+.badge-pulse { animation: pulse-red 2s ease-in-out infinite; }
+
+@keyframes pop-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.92); }
+  to { opacity: 1; transform: none; }
+}
+.pop-in { animation: pop-in 0.4s ease-out both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .badge-pulse, .pop-in, .caret::after { animation: none; }
 }
